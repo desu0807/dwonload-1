@@ -1,0 +1,290 @@
+import React, { useState, useCallback } from 'react';
+
+// Atur model dan endpoint API untuk Image Generation
+const IMAGE_GENERATION_MODEL = 'imagen-4.0-generate-001';
+const API_URL = `https://generativelanguage.googleapis.com/v1beta/models/${IMAGE_GENERATION_MODEL}:predict`;
+const apiKey = ""; // API key akan disediakan oleh lingkungan Canvas
+
+// Komponen Indikator Loading
+const LoadingIndicator = () => (
+    <div className="flex flex-col items-center justify-center p-8 bg-gray-800 rounded-xl shadow-lg animate-pulse">
+        <svg className="w-10 h-10 text-indigo-400 mb-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M4 4v5h.582m15.356-2A8.001 8.001 0 004.582 19.42M20 20v-5h-.581m-15.357 2A8.001 8.001 0 0119.419 4.58Z"></path>
+        </svg>
+        <p className="text-white text-lg font-semibold">Membuat gambar... Ini mungkin memakan waktu 10-30 detik.</p>
+    </div>
+);
+
+// Komponen Utama Aplikasi
+export default function App() {
+    const [prompt, setPrompt] = useState('Pemandangan cyberpunk Tokyo di malam malam, hujan, neon, detail tinggi, 8k');
+    const [imageUrl, setImageUrl] = useState('');
+    const [isLoading, setIsLoading] = useState(false);
+    const [error, setError] = useState('');
+    
+    // State untuk konfigurasi
+    const [aspectRatio, setAspectRatio] = useState('1:1'); // Aspek Rasio (default square)
+    const [style, setStyle] = useState('Vivid'); // Gaya visual
+    const [sampleCount, setSampleCount] = useState(1); // Jumlah gambar yang dihasilkan (Max 4)
+
+    /**
+     * Mengirim permintaan ke Gemini API untuk menghasilkan gambar.
+     */
+    const generateImage = useCallback(async () => {
+        if (!prompt.trim()) {
+            setError('Masukkan deskripsi (prompt) untuk menghasilkan gambar.');
+            return;
+        }
+        
+        // 1. Tentukan prompt akhir dengan memasukkan gaya yang dipilih (teknik umum untuk Imagen)
+        let finalPrompt = prompt;
+        if (style && style !== 'None') {
+            // Gabungkan style, kualitas, dan detail ke dalam prompt untuk hasil terbaik
+            finalPrompt = `${prompt}, in ${style} style, cinematic lighting, ultra detailed, 8k`;
+        }
+
+        // 2. Lanjutkan dengan logika generasi gambar
+        setIsLoading(true);
+        setError('');
+        setImageUrl('');
+
+        const payload = { 
+            instances: { prompt: finalPrompt },
+            parameters: { 
+                "sampleCount": sampleCount, // Menggunakan Jumlah Hasil yang dipilih (Max 4)
+                "aspectRatio": aspectRatio, // Menggunakan Aspek Rasio yang dipilih
+            }
+        };
+
+        const maxRetries = 5;
+        let attempt = 0;
+
+        while (attempt < maxRetries) {
+            try {
+                const response = await fetch(API_URL, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload)
+                });
+
+                if (!response.ok) {
+                    throw new Error(`HTTP error! status: ${response.status}`);
+                }
+
+                const result = await response.json();
+                
+                // Note: API Imagen saat ini hanya mengembalikan 1 gambar, meskipun sampleCount > 1.
+                if (result.predictions && result.predictions.length > 0 && result.predictions[0].bytesBase64Encoded) {
+                    const base64Data = result.predictions[0].bytesBase64Encoded;
+                    const url = `data:image/png;base64,${base64Data}`;
+                    setImageUrl(url);
+                    setError('');
+                } else {
+                    setError('Gagal menghasilkan gambar. Respon API tidak valid.');
+                }
+                break;
+            } catch (err) {
+                attempt++;
+                if (attempt >= maxRetries) {
+                    setError(`Gagal menghasilkan gambar setelah ${maxRetries} percobaan. Coba lagi. Detail: ${err.message}`);
+                    console.error('API Call Error:', err);
+                } else {
+                    const delay = Math.pow(2, attempt) * 1000;
+                    await new Promise(resolve => setTimeout(resolve, delay));
+                }
+            }
+        }
+
+        setIsLoading(false);
+    }, [prompt, aspectRatio, style, sampleCount]); // Cleaned up dependency array
+
+    /**
+     * Mengunduh gambar yang saat ini ditampilkan.
+     */
+    const handleDownload = () => {
+        if (imageUrl) {
+            const a = document.createElement('a');
+            a.href = imageUrl;
+            // Menentukan nama file berdasarkan timestamp dan tipe
+            a.download = `ai-generated-image-${new Date().getTime()}.png`; 
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+        }
+    };
+
+    /**
+     * Helper untuk mendapatkan kelas CSS aspek rasio untuk tampilan yang lebih visual.
+     * Menggunakan kombinasi 'aspect-[w/h]' dan batasan ukuran (max-w, max-h).
+     */
+    const getAspectRatioClasses = (ratio) => {
+        switch (ratio) {
+            case '1:1': return 'aspect-[1/1] max-w-md';
+            case '4:3': return 'aspect-[4/3] max-w-2xl';
+            // Perbaikan untuk rasio Portrait (lebih tinggi dari lebar)
+            case '3:4': return 'aspect-[3/4] max-w-sm max-h-[80vh]'; 
+            // Perbaikan untuk rasio Landscape (lebih lebar dari tinggi)
+            case '16:9': return 'aspect-[16/9] max-w-5xl'; // Dibuat lebih lebar tapi dibatasi agar tidak terlalu besar
+            // Perbaikan untuk rasio Vertical (Story/Reel)
+            case '9:16': return 'aspect-[9/16] max-w-xs max-h-[90vh]'; 
+            default: return 'aspect-[1/1] max-w-md';
+        }
+    };
+
+    // Fungsi untuk merender konten gambar
+    const renderImageContent = () => {
+        const aspectClasses = getAspectRatioClasses(aspectRatio);
+
+        if (imageUrl) {
+            return (
+                <div className="flex flex-col items-center justify-center p-4 bg-gray-800 rounded-xl shadow-2xl">
+                    {/* Kontainer Gambar Utama. Kelas aspek rasio diterapkan di sini. */}
+                    <div className={`relative w-full mb-4 mx-auto ${aspectClasses}`}>
+                        <img
+                            src={imageUrl}
+                            alt="Generated by AI"
+                            // object-contain memastikan gambar mengisi ruang tanpa terpotong
+                            className="w-full h-full object-contain rounded-lg transition duration-500 ease-in-out"
+                        />
+                    </div>
+                    {/* Tombol Download */}
+                    <button
+                        onClick={handleDownload}
+                        className="px-6 py-3 bg-green-600 hover:bg-green-700 text-white font-bold rounded-lg shadow-md transition duration-150 ease-in-out w-full sm:w-auto"
+                    >
+                        <svg className="w-5 h-5 inline mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"></path></svg>
+                        Unduh Gambar (.png)
+                    </button>
+                </div>
+            );
+        }
+
+        return (
+            <div className="bg-gray-800 p-4 rounded-xl shadow-2xl min-h-[300px] flex flex-col items-center justify-center">
+                <p className="text-gray-500">
+                    Gambar yang dihasilkan akan muncul di sini.
+                </p>
+            </div>
+        );
+    };
+    
+
+    return (
+        <div className="min-h-screen bg-gray-900 text-white p-4 sm:p-8">
+            <div className="max-w-4xl mx-auto">
+                <h1 className="text-4xl font-extrabold text-center mb-2 text-indigo-400">
+                    Generator Gambar AI (Text-to-Image)
+                </h1>
+                <p className="text-center text-gray-400 mb-4">
+                    Masukkan deskripsi (prompt) dan atur konfigurasi gambar.
+                </p>
+
+                {/* --- Area Konfigurasi Tambahan --- */}
+                {/* Tata letak 3 kolom untuk Aspek Rasio, Gaya, dan Jumlah Hasil */}
+                <div className="mb-6 grid grid-cols-1 sm:grid-cols-3 gap-4">
+                    {/* Kontrol Aspek Rasio */}
+                    <div>
+                        <label htmlFor="aspectRatio" className="block text-sm font-medium text-gray-300 mb-1">
+                            Aspek Rasio (Aspect Ratio)
+                        </label>
+                        <select
+                            id="aspectRatio"
+                            value={aspectRatio}
+                            onChange={(e) => setAspectRatio(e.target.value)}
+                            className="w-full p-3 bg-gray-800 border border-gray-700 rounded-lg focus:ring-indigo-500 focus:border-indigo-500 text-white"
+                            disabled={isLoading}
+                        >
+                            <option value="1:1">1:1 (Square)</option>
+                            <option value="4:3">4:3 (Landscape Klasik)</option>
+                            <option value="3:4">3:4 (Portrait Klasik)</option>
+                            <option value="16:9">16:9 (Widescreen)</option>
+                            <option value="9:16">9:16 (Story/Reel)</option>
+                        </select>
+                    </div>
+
+                    {/* Kontrol Gaya */}
+                    <div>
+                        <label htmlFor="style" className="block text-sm font-medium text-gray-300 mb-1">
+                            Gaya Visual (Style)
+                        </label>
+                        <select
+                            id="style"
+                            value={style}
+                            onChange={(e) => setStyle(e.target.value)}
+                            className="w-full p-3 bg-gray-800 border border-gray-700 rounded-lg focus:ring-indigo-500 focus:border-indigo-500 text-white"
+                            disabled={isLoading}
+                        >
+                            <option value="Vivid">Vivid (Bersemangat/Cerah)</option>
+                            <option value="Photorealistic">Photorealistic (Fotorealistik)</option>
+                            <option value="Cinematic">Cinematic (Sinematik/Drama)</option>
+                            <option value="Digital Art">Digital Art (Seni Digital)</option>
+                            <option value="Fantasy Art">Fantasy Art (Seni Fantasi)</option>
+                            <option value="Watercolor">Watercolor (Cat Air)</option>
+                            <option value="None">None (Tanpa Gaya Khusus)</option>
+                        </select>
+                    </div>
+
+                    {/* Kontrol Jumlah Gambar */}
+                    <div>
+                        <label htmlFor="sampleCount" className="block text-sm font-medium text-gray-300 mb-1">
+                            Jumlah Hasil (Max 4)
+                        </label>
+                        <select
+                            id="sampleCount"
+                            value={sampleCount}
+                            onChange={(e) => setSampleCount(parseInt(e.target.value))}
+                            className="w-full p-3 bg-gray-800 border border-gray-700 rounded-lg focus:ring-indigo-500 focus:border-indigo-500 text-white"
+                            disabled={isLoading}
+                        >
+                            <option value={1}>1 Gambar</option>
+                            <option value={2}>2 Gambar</option>
+                            <option value={3}>3 Gambar</option>
+                            <option value={4}>4 Gambar</option>
+                        </select>
+                         <p className="text-xs text-yellow-400 mt-1">
+                            Saat ini hanya 1 hasil yang didukung per panggilan API.
+                        </p>
+                    </div>
+                </div>
+                {/* --- Akhir Area Konfigurasi Tambahan --- */}
+
+                {/* Area Input Prompt */}
+                <div className="mb-6 flex flex-col sm:flex-row gap-4">
+                    <input
+                        type="text"
+                        placeholder="Contoh: A majestic lion wearing a crown, cinematic lighting"
+                        value={prompt}
+                        onChange={(e) => setPrompt(e.target.value)}
+                        className="flex-grow p-3 bg-gray-800 border border-gray-700 rounded-lg focus:ring-indigo-500 focus:border-indigo-500 text-white"
+                        onKeyPress={(e) => {
+                            if (e.key === 'Enter') generateImage();
+                        }}
+                        disabled={isLoading}
+                    />
+                    <button
+                        onClick={generateImage}
+                        className="px-6 py-3 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-lg shadow-md transition duration-150 ease-in-out disabled:opacity-50"
+                        disabled={isLoading}
+                    >
+                        {isLoading ? `Memproses Gambar...` : `Buat Gambar`}
+                    </button>
+                </div>
+
+                {/* Area Hasil */}
+                <div className="mt-8">
+                    {error && (
+                        <div className="p-4 mb-4 bg-red-800/50 border border-red-500 text-red-100 rounded-lg">
+                            {error}
+                        </div>
+                    )}
+
+                    {isLoading ? (
+                        <LoadingIndicator />
+                    ) : (
+                       renderImageContent()
+                    )}
+                </div>
+            </div>
+        </div>
+    );
+}
